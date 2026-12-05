@@ -130,126 +130,138 @@ pub fn to_sflag(dev_type: LinuxDeviceType) -> SFlag {
 }
 
 pub fn parse_mount(m: &Mount) -> std::result::Result<MountOptionConfig, MountError> {
+    parse_mount_options(m.typ().as_deref(), m.options().as_deref().unwrap_or(&[]))
+}
+
+/// Parse raw mount option strings into a [`MountOptionConfig`].
+///
+/// This is the shared parser used both for the OCI spec options and for the
+/// canonical final option list produced by the forced-option policy, so policy
+/// merging and the actual mount path always agree on flag and attribute
+/// semantics. `typ` is the mount filesystem type, needed for the `tmpcopyup`
+/// type check.
+pub fn parse_mount_options(
+    typ: Option<&str>,
+    options: &[String],
+) -> std::result::Result<MountOptionConfig, MountError> {
     let mut flags = MsFlags::empty();
     let mut propagation_flags = Vec::new();
     let mut data = Vec::new();
     let mut mount_attr: Option<linux::MountAttr> = None;
     let mut tmpcopyup = false;
 
-    if let Some(options) = &m.options() {
-        for option in options {
-            match option.as_str() {
-                IDMAP_FLAG => {
-                    continue;
-                }
-                RIDMAP_FLAG => {
-                    continue;
-                }
-                TMPCOPYUP => {
-                    if m.typ().as_deref() != Some("tmpfs") {
-                        return Err(MountError::Custom(
-                            "tmpcopyup can be used only with tmpfs".to_string(),
-                        ));
-                    }
-                    tmpcopyup = true;
-                    continue;
-                }
-                _ => {}
-            }
-
-            if let Ok(mount_attr_option) = linux::MountRecursive::from_str(option.as_str()) {
-                // Some options aren't corresponding to the mount flags.
-                // These options need `AT_RECURSIVE` options.
-                // ref: https://github.com/opencontainers/runtime-spec/blob/main/config.md#linux-mount-options
-                let (is_clear, flag) = match mount_attr_option {
-                    MountRecursive::Rdonly(is_clear, flag) => (is_clear, flag),
-                    MountRecursive::Nosuid(is_clear, flag) => (is_clear, flag),
-                    MountRecursive::Nodev(is_clear, flag) => (is_clear, flag),
-                    MountRecursive::Noexec(is_clear, flag) => (is_clear, flag),
-                    MountRecursive::Atime(is_clear, flag) => (is_clear, flag),
-                    MountRecursive::Relatime(is_clear, flag) => (is_clear, flag),
-                    MountRecursive::Noatime(is_clear, flag) => (is_clear, flag),
-                    MountRecursive::StrictAtime(is_clear, flag) => (is_clear, flag),
-                    MountRecursive::NoDiratime(is_clear, flag) => (is_clear, flag),
-                    MountRecursive::Nosymfollow(is_clear, flag) => (is_clear, flag),
-                };
-
-                if mount_attr.is_none() {
-                    mount_attr = Some(linux::MountAttr {
-                        attr_set: 0,
-                        attr_clr: 0,
-                        propagation: 0,
-                        userns_fd: 0,
-                    });
-                }
-
-                if let Some(mount_attr) = &mut mount_attr {
-                    if is_clear {
-                        mount_attr.attr_clr |= flag;
-                    } else {
-                        mount_attr.attr_set |= flag;
-                    }
-                    if flag & linux::MOUNT_ATTR__ATIME == flag {
-                        // https://man7.org/linux/man-pages/man2/mount_setattr.2.html
-                        // "cannot simply specify the access-time setting in attr_set, but must
-                        // also include MOUNT_ATTR__ATIME in the attr_clr field."
-                        mount_attr.attr_clr |= linux::MOUNT_ATTR__ATIME;
-                    }
-                }
+    for option in options {
+        match option.as_str() {
+            IDMAP_FLAG => {
                 continue;
             }
-
-            if let Some((is_clear, flag)) = match MountOption::from_str(option.as_str()) {
-                Ok(v) => match v {
-                    MountOption::Defaults(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Ro(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Rw(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Suid(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Nosuid(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Dev(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Nodev(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Exec(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Noexec(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Sync(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Async(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Dirsync(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Remount(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Mand(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Nomand(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Atime(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Noatime(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Diratime(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Nodiratime(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Bind(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Rbind(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Unbindable(_, flag)
-                    | MountOption::Runbindable(_, flag)
-                    | MountOption::Private(_, flag)
-                    | MountOption::Rprivate(_, flag)
-                    | MountOption::Shared(_, flag)
-                    | MountOption::Rshared(_, flag)
-                    | MountOption::Slave(_, flag)
-                    | MountOption::Rslave(_, flag) => {
-                        propagation_flags.push(flag);
-                        continue;
-                    }
-                    MountOption::Relatime(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Norelatime(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Strictatime(is_clear, flag) => Some((is_clear, flag)),
-                    MountOption::Nostrictatime(is_clear, flag) => Some((is_clear, flag)),
-                },
-                Err(_) => None,
-            } {
-                if is_clear {
-                    flags &= !flag;
-                } else {
-                    flags |= flag;
-                }
+            RIDMAP_FLAG => {
                 continue;
             }
-
-            data.push(option.as_str());
+            TMPCOPYUP => {
+                if typ != Some("tmpfs") {
+                    return Err(MountError::Custom(
+                        "tmpcopyup can be used only with tmpfs".to_string(),
+                    ));
+                }
+                tmpcopyup = true;
+                continue;
+            }
+            _ => {}
         }
+
+        if let Ok(mount_attr_option) = linux::MountRecursive::from_str(option.as_str()) {
+            // Some options aren't corresponding to the mount flags.
+            // These options need `AT_RECURSIVE` options.
+            // ref: https://github.com/opencontainers/runtime-spec/blob/main/config.md#linux-mount-options
+            let (is_clear, flag) = match mount_attr_option {
+                MountRecursive::Rdonly(is_clear, flag) => (is_clear, flag),
+                MountRecursive::Nosuid(is_clear, flag) => (is_clear, flag),
+                MountRecursive::Nodev(is_clear, flag) => (is_clear, flag),
+                MountRecursive::Noexec(is_clear, flag) => (is_clear, flag),
+                MountRecursive::Atime(is_clear, flag) => (is_clear, flag),
+                MountRecursive::Relatime(is_clear, flag) => (is_clear, flag),
+                MountRecursive::Noatime(is_clear, flag) => (is_clear, flag),
+                MountRecursive::StrictAtime(is_clear, flag) => (is_clear, flag),
+                MountRecursive::NoDiratime(is_clear, flag) => (is_clear, flag),
+                MountRecursive::Nosymfollow(is_clear, flag) => (is_clear, flag),
+            };
+
+            if mount_attr.is_none() {
+                mount_attr = Some(linux::MountAttr {
+                    attr_set: 0,
+                    attr_clr: 0,
+                    propagation: 0,
+                    userns_fd: 0,
+                });
+            }
+
+            if let Some(mount_attr) = &mut mount_attr {
+                if is_clear {
+                    mount_attr.attr_clr |= flag;
+                } else {
+                    mount_attr.attr_set |= flag;
+                }
+                if flag & linux::MOUNT_ATTR__ATIME == flag {
+                    // https://man7.org/linux/man-pages/man2/mount_setattr.2.html
+                    // "cannot simply specify the access-time setting in attr_set, but must
+                    // also include MOUNT_ATTR__ATIME in the attr_clr field."
+                    mount_attr.attr_clr |= linux::MOUNT_ATTR__ATIME;
+                }
+            }
+            continue;
+        }
+
+        if let Some((is_clear, flag)) = match MountOption::from_str(option.as_str()) {
+            Ok(v) => match v {
+                MountOption::Defaults(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Ro(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Rw(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Suid(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Nosuid(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Dev(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Nodev(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Exec(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Noexec(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Sync(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Async(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Dirsync(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Remount(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Mand(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Nomand(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Atime(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Noatime(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Diratime(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Nodiratime(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Bind(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Rbind(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Unbindable(_, flag)
+                | MountOption::Runbindable(_, flag)
+                | MountOption::Private(_, flag)
+                | MountOption::Rprivate(_, flag)
+                | MountOption::Shared(_, flag)
+                | MountOption::Rshared(_, flag)
+                | MountOption::Slave(_, flag)
+                | MountOption::Rslave(_, flag) => {
+                    propagation_flags.push(flag);
+                    continue;
+                }
+                MountOption::Relatime(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Norelatime(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Strictatime(is_clear, flag) => Some((is_clear, flag)),
+                MountOption::Nostrictatime(is_clear, flag) => Some((is_clear, flag)),
+            },
+            Err(_) => None,
+        } {
+            if is_clear {
+                flags &= !flag;
+            } else {
+                flags |= flag;
+            }
+            continue;
+        }
+
+        data.push(option.as_str());
     }
     Ok(MountOptionConfig {
         flags,

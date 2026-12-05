@@ -63,3 +63,33 @@ Pausing a container indicates suspending all processes in it. This can be done w
 - [pipe2 man page](https://man7.org/linux/man-pages/man2/pipe.2.html) : Definition and usage of pipe2
 - [Unix Sockets man page](https://man7.org/linux/man-pages/man7/unix.7.html) : Useful to understand sockets
 - [prctl man page](https://man7.org/linux/man-pages/man2/prctl.2.html) : Process control man pages
+
+#### Forced mount options
+
+`rootfs::mount_policy` implements forced mount-option injection and conflict
+detection. A platform embedding libcontainer can require a security baseline for
+selected mountpoints (for example `nosuid` and `noexec`) without letting the
+OCI caller relax it via the opposite option (`suid`, `exec`, `rsuid`,
+`rexec`, ...), repeated options, or different letter case (`NOSUID`,
+`SuId`, ...).
+
+For every mount the policy computes the explicit four-stage record
+`MountOptionPlan { mountpoint, forced_options, requested_options,
+final_options, .. }` and validates it with `MountOptionPlan::check` before any
+mount syscall. A contradiction returns `MountPolicyError::Conflict` and
+`Mount::setup_mount` rejects the mount. The core computation is pure and runs
+in a few milliseconds for 1000 mountpoints.
+
+```rust,ignore
+use libcontainer::rootfs::mount_policy::MountPolicy;
+use libcontainer::rootfs::Mount;
+
+// Force nosuid/noexec on every mount (the hardened baseline), or scope rules
+// with MountPolicy::for_mountpoint("/data", ["nosuid", "noexec"]) and
+// MountPolicyRule::subtree(...).
+let mounter = Mount::new().with_mount_policy(MountPolicy::hardened());
+// mounter.setup_mount(&mount, &mount_options)?;
+```
+
+The default policy is empty, so existing configs keep their historical option
+behavior until an embedding caller opts into a policy.

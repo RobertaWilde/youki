@@ -15,6 +15,13 @@ pub(super) mod symlink;
 
 pub mod utils;
 
+pub mod mount_policy;
+pub use mount_policy::{
+    AttributeState, MountOptionConflict, MountOptionPlan, MountPoint, MountPolicy,
+    MountPolicyError, MountPolicyRule, ProtectedAttribute, compute_mount_options,
+    normalize_mountpoint,
+};
+
 #[derive(Debug, thiserror::Error)]
 pub enum RootfsError {
     #[error("failed syscall")]

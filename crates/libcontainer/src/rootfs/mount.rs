@@ -28,10 +28,13 @@ use procfs::process::Process;
 use procfs::process::{MountInfo, MountOptFields};
 use procfs::{FromRead, ProcessCGroups};
 
+use super::mount_policy::MountPolicy;
 #[cfg(feature = "v1")]
 use super::symlink::Symlink;
 use super::symlink::SymlinkError;
-use super::utils::{MountOptionConfig, mkdir_all, parse_mount};
+#[cfg(test)]
+use super::utils::parse_mount;
+use super::utils::{MountOptionConfig, mkdir_all, parse_mount_options};
 use crate::rootfs::utils::is_bind;
 use crate::syscall::syscall::create_syscall;
 use crate::syscall::{Syscall, SyscallError, linux};
@@ -68,6 +71,8 @@ pub enum MountError {
     Procfs(#[from] procfs::ProcError),
     #[error("unknown mount option: {0}")]
     UnsupportedMountOption(String),
+    #[error(transparent)]
+    MountPolicy(#[from] super::mount_policy::MountPolicyError),
     #[error(transparent)]
     Pathrs(#[from] pathrs::error::Error),
     #[error("failed to copy up {dest:?} into the tmpfs")]
@@ -123,6 +128,7 @@ pub struct Mount {
     syscall: Box<dyn Syscall>,
     mountinfo_provider: Box<dyn MountInfoProvider>,
     selinux_enabled: bool,
+    policy: MountPolicy,
 }
 
 impl Default for Mount {
@@ -137,6 +143,7 @@ impl Mount {
             syscall: create_syscall(),
             mountinfo_provider: Box::new(ProcMountInfoProvider::new()),
             selinux_enabled: Path::new("/sys/fs/selinux").exists(),
+            policy: MountPolicy::default(),
         }
     }
 
@@ -145,9 +152,42 @@ impl Mount {
         self
     }
 
+    /// Attach the forced-option policy used to compute and validate the final
+    /// mount options before every mount.
+    ///
+    /// The default policy is empty and preserves the historical behavior. Use
+    /// [`MountPolicy::hardened`] or [`MountPolicy::for_mountpoint`] to enforce
+    /// a security baseline that callers cannot relax.
+    pub fn with_mount_policy(mut self, policy: MountPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
     pub fn setup_mount(&self, mount: &SpecMount, options: &MountOptions) -> Result<()> {
         tracing::debug!("mounting {:?}", mount);
-        let mut mount_option_config = parse_mount(mount)?;
+
+        // Structural four-stage computation: mountpoint -> forced options ->
+        // requested options -> final options. Validate (conflict rejection)
+        // before parsing and before any mount syscall.
+        let plan = self.policy.evaluate(mount).map_err(|err| {
+            tracing::error!(?err, destination = ?mount.destination(), "mount option policy configuration error");
+            MountError::MountPolicy(err)
+        })?;
+        tracing::debug!(
+            destination = ?plan.mountpoint,
+            forced = ?plan.forced_options,
+            requested = ?plan.requested_options,
+            final_options = ?plan.final_options,
+            conflicts = ?plan.conflicts,
+            "mount option policy resolved"
+        );
+        let plan = plan.check().map_err(|err| {
+            tracing::error!(?err, destination = ?mount.destination(), "mount option policy conflict rejected the mount");
+            MountError::MountPolicy(err)
+        })?;
+
+        let mut mount_option_config =
+            parse_mount_options(mount.typ().as_deref(), &plan.final_options)?;
 
         match mount.typ().as_deref() {
             Some("cgroup") => {
@@ -2341,6 +2381,88 @@ mod tests {
         let err = format!("{:?}", res.err().unwrap());
         assert!(err.contains("is on the top of rootfs"));
         assert!(helper_syscall(&m).get_move_mount_args().is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn setup_mount_rejects_policy_conflict_before_any_syscall() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let rootfs = tmp.path();
+        let src = tempfile::tempdir()?;
+
+        let mount = SpecMountBuilder::default()
+            .destination(PathBuf::from("/data"))
+            .typ("bind")
+            .source(src.path())
+            .options(vec!["bind".to_string(), "SUID".to_string()])
+            .build()?;
+
+        let options = MountOptions {
+            root: rootfs,
+            label: None,
+            cgroup_ns: false,
+        };
+
+        let policy = MountPolicy::for_mountpoint("/data", ["nosuid", "noexec"]);
+        let m = Mount::new().with_mount_policy(policy);
+
+        let err = m.setup_mount(&mount, &options).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MountError::MountPolicy(
+                    crate::rootfs::mount_policy::MountPolicyError::Conflict { .. }
+                )
+            ),
+            "expected a policy conflict, got {err:?}"
+        );
+
+        // Rejection must happen before mount/open_tree/mount_setattr/move_mount.
+        let helper = helper_syscall(&m);
+        assert!(helper.get_move_mount_args().is_empty());
+        assert!(helper.get_mount_setattr_args().is_empty());
+        assert!(helper.get_open_tree_args().is_empty());
+        assert!(helper.get_mount_args().is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn setup_mount_injects_forced_nosuid_noexec_into_setattr() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let rootfs = tmp.path();
+        let src = tempfile::tempdir()?;
+        fs::create_dir_all(rootfs.join("data"))?;
+
+        // The caller only asks for a plain bind; the policy must inject the
+        // security baseline and the parsed flags must reach mount_setattr.
+        let mount = SpecMountBuilder::default()
+            .destination(PathBuf::from("/data"))
+            .typ("bind")
+            .source(src.path())
+            .options(vec!["bind".to_string()])
+            .build()?;
+
+        let options = MountOptions {
+            root: rootfs,
+            label: None,
+            cgroup_ns: false,
+        };
+
+        let policy = MountPolicy::for_mountpoint("/data", ["nosuid", "noexec"]);
+        let m = Mount::new().with_mount_policy(policy);
+        m.setup_mount(&mount, &options)?;
+
+        let setattr = helper_syscall(&m).get_mount_setattr_args();
+        assert!(
+            setattr.iter().any(|a| {
+                a.attr_set & linux::MOUNT_ATTR_NOSUID != 0
+                    && a.attr_set & linux::MOUNT_ATTR_NOEXEC != 0
+            }),
+            "forced nosuid/noexec must be applied via mount_setattr: {setattr:?}"
+        );
+        assert_eq!(helper_syscall(&m).get_move_mount_args().len(), 1);
 
         Ok(())
     }
