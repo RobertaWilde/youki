@@ -58,6 +58,8 @@ enum YoukiSubCommand {
     // Youki specific extensions
     Info(info::Info),
     Completion(commands::completion::Completion),
+    /// Expand and validate a layered resource-limit inheritance chain.
+    ResourceLimits(commands::resource_limits::ResourceLimits),
 }
 
 /// This is the entry point in the container runtime. The binary is run by a high-level container runtime,
@@ -140,6 +142,9 @@ fn main() -> Result<()> {
         Some(YoukiSubCommand::Info(info)) => commands::info::info(info),
         Some(YoukiSubCommand::Completion(completion)) => {
             commands::completion::completion(completion, &mut app)
+        }
+        Some(YoukiSubCommand::ResourceLimits(args)) => {
+            commands::resource_limits::resource_limits(args)
         }
         None => app
             .print_help()

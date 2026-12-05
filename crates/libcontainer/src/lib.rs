@@ -9,6 +9,7 @@ pub mod namespaces;
 pub mod network;
 pub mod notify_socket;
 pub mod process;
+pub mod resource_limits;
 pub mod rootfs;
 #[cfg(feature = "libseccomp")]
 pub mod seccomp;

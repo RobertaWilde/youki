@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid68132",
+  "B": "/home/dev/feedback/uid68132",
+  "sha": "9ff00b41444065142ba1f94344add8d2d433f360",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "containers",
+    "repo": "youki",
+    "sha": "9ff00b41444065142ba1f94344add8d2d433f360"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "youki",
+    "cloneUrl": "https://github.com/RobertaWilde/youki.git"
+  },
+  "at": "2026-12-04T22:58:59.050Z"
+}

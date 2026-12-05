@@ -22,6 +22,8 @@ pub fn run(args: Run, root_path: PathBuf, systemd_cgroup: bool) -> Result<i32> {
             .with_systemd(systemd_cgroup)
             .with_detach(args.detach)
             .with_no_pivot(args.no_pivot)
+            .with_resource_limit_chain(args.resource_limit_chain)
+            .with_resource_limit_report(args.resource_limit_report)
             .build()?;
 
     container

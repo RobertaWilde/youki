@@ -26,6 +26,12 @@ pub struct Create {
     /// Pass N additional file descriptors to the container (stdio + $LISTEN_FDS + N in total)
     #[arg(long, default_value = "0")]
     pub preserve_fds: i32,
+    /// JSON file describing the hierarchical resource-limit inheritance chain.
+    #[arg(long)]
+    pub resource_limit_chain: Option<PathBuf>,
+    /// Path for the expanded layer/item/effective-value JSON report.
+    #[arg(long)]
+    pub resource_limit_report: Option<PathBuf>,
 
     /// Name of the container instance to be started
     #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new(), required = true)]

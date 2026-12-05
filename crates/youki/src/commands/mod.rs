@@ -18,6 +18,7 @@ pub mod kill;
 pub mod list;
 pub mod pause;
 pub mod ps;
+pub mod resource_limits;
 pub mod resume;
 pub mod run;
 pub mod spec_json;

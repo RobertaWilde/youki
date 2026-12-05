@@ -25,6 +25,8 @@ pub fn create(args: Create, root_path: PathBuf, systemd_cgroup: bool) -> Result<
         .with_systemd(systemd_cgroup)
         .with_detach(true)
         .with_no_pivot(args.no_pivot)
+        .with_resource_limit_chain(args.resource_limit_chain)
+        .with_resource_limit_report(args.resource_limit_report)
         .build()?;
 
     Ok(())

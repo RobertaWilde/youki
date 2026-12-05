@@ -27,6 +27,12 @@ pub struct Run {
     /// Pass N additional file descriptors to the container (stdio + $LISTEN_FDS + N in total)
     #[arg(long, default_value = "0")]
     pub preserve_fds: i32,
+    /// JSON file describing the hierarchical resource-limit inheritance chain.
+    #[arg(long)]
+    pub resource_limit_chain: Option<PathBuf>,
+    /// Path for the expanded layer/item/effective-value JSON report.
+    #[arg(long)]
+    pub resource_limit_report: Option<PathBuf>,
     /// Keep container's state directory and cgroup after the container exits
     #[arg(long)]
     pub keep: bool,

@@ -32,6 +32,8 @@ pub enum LibcontainerError {
     MissingSpec(#[from] MissingSpecError),
     #[error(transparent)]
     InvalidSpec(#[from] ErrInvalidSpec),
+    #[error(transparent)]
+    ResourceLimitHierarchy(#[from] crate::resource_limits::ResourceLimitError),
 
     // Errors from submodules and other errors
     #[error(transparent)]

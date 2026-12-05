@@ -27,6 +27,8 @@ pub struct InitContainerBuilder {
     detached: bool,
     no_pivot: bool,
     as_sibling: bool,
+    resource_chain_path: Option<PathBuf>,
+    resource_limit_report: Option<PathBuf>,
 }
 
 impl InitContainerBuilder {
@@ -40,6 +42,8 @@ impl InitContainerBuilder {
             detached: true,
             no_pivot: false,
             as_sibling: false,
+            resource_chain_path: None,
+            resource_limit_report: None,
         }
     }
 
@@ -66,6 +70,24 @@ impl InitContainerBuilder {
         self
     }
 
+    /// Sets an optional JSON file containing the layered resource-limit chain.
+    ///
+    /// The chain is expanded and validated before the container directory is
+    /// used for cgroup or process setup. Existing OCI `process.rlimits` are
+    /// appended as the innermost compatibility layer.
+    pub fn with_resource_limit_chain<P: Into<PathBuf>>(mut self, path: Option<P>) -> Self {
+        self.resource_chain_path = path.map(Into::into);
+        self
+    }
+
+    /// Sets the output path for the expanded layer/item/effective-value JSON
+    /// report. By default, `resource-limits.json` is written in the container
+    /// state directory.
+    pub fn with_resource_limit_report<P: Into<PathBuf>>(mut self, path: Option<P>) -> Self {
+        self.resource_limit_report = path.map(Into::into);
+        self
+    }
+
     /// Overrides the OCI bundle path for the container
     ///                                                                                                                                                                             
     /// Replaces the bundle set by [`ContainerBuilder::as_init`].  
@@ -76,7 +98,12 @@ impl InitContainerBuilder {
 
     /// Creates a new container
     pub fn build(self) -> Result<(Container, Option<OwnedFd>), LibcontainerError> {
-        let spec = self.load_spec()?;
+        let mut spec = self.load_spec()?;
+        let resource_expansion = crate::resource_limits::prepare_oci_spec(
+            &mut spec,
+            self.resource_chain_path.as_deref(),
+        )?;
+
         // validate terminal field against console socket presence before any side effects
         // (mirrors runc's checkTerminal called at the top of runner.run())
         self.base.check_terminal(&spec, self.detached)?;
@@ -114,6 +141,22 @@ impl InitContainerBuilder {
             tracing::error!(?container_dir, "failed to save config: {}", err);
             err
         })?;
+
+        let resource_report_path = self
+            .resource_limit_report
+            .clone()
+            .unwrap_or_else(|| container_dir.join(crate::resource_limits::REPORT_FILENAME));
+        resource_expansion.write_json(&resource_report_path)?;
+        tracing::info!(
+            rows = resource_expansion.rows.len(),
+            layers = resource_expansion.layer_count,
+            report = %resource_report_path.display(),
+            "resource-limit inheritance table expanded and validated"
+        );
+        tracing::debug!(
+            table = %resource_expansion.render_table(),
+            "effective resource-limit table"
+        );
 
         let mut builder_impl = ContainerBuilderImpl {
             container_type: ContainerType::InitContainer,
