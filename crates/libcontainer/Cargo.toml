@@ -32,6 +32,7 @@ libcgroups = { path = "../libcgroups", default-features = false, version = "0.8.
 libseccomp = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 rust-criu = { workspace = true }
 regex = { workspace = true, features = ["std", "unicode-perl"] }
 thiserror = { workspace = true }

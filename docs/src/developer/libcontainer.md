@@ -10,6 +10,19 @@ Other than that, this crate also provides a wrapper over basic Linux sockets, wh
 
 This crate also provides an interface for Apparmor which is another Linux Kernel module allowing to apply security profiles on a per-program basis. More information about it can be found at [https://apparmor.net/](https://apparmor.net/).
 
+### Integrity measurement cache
+
+The `integrity` module provides an on-demand file measurement cache. Every row
+contains the file path, the SHA-256 measurement value, the last verification
+time, and the cache status. A cache hit performs a single metadata lookup and
+does not read the file contents. Attribute changes, explicit invalidation,
+forced digest mismatches, and file deletion invalidate the row.
+
+Use `IntegrityCache::lookup` for the fast cache path, `get_or_measure` when a
+missing or invalidated entry should be recomputed, and `verify` when the caller
+needs to force a fresh digest comparison. The table can be snapshotted with
+`table` and persisted atomically with `save`.
+
 ### Notes
 
 #### Some other modules exposed by this crate are
